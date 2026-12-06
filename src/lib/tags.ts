@@ -92,3 +92,12 @@ export function formatDuration(ms: number): string {
   const rh = h % 24;
   return rh ? `${d} d ${rh} h` : `${d} d`;
 }
+
+// Horas de trabajo sin pasar a días: "45 min", "37 h 20 min", "152 h".
+export function formatHours(ms: number): string {
+  const min = Math.round(ms / 60000);
+  if (min < 60) return formatDuration(ms);
+  const h = Math.floor(min / 60);
+  const m = min % 60;
+  return m && h < 100 ? `${h} h ${m} min` : `${h} h`;
+}

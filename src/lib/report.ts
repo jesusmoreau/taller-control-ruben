@@ -1,4 +1,4 @@
-// Reporte de un día: qué coches entraron, cuáles salieron, cuáles siguen en el taller
+// Reportes del día, de la semana y del mes. Del día: qué coches entraron, cuáles salieron, cuáles siguen en el taller
 // con actividad y cuáles llevan el día sin movimiento (posibles atascados).
 
 import type { WorkStatus } from "./status";
@@ -144,4 +144,89 @@ export function buildWorkReport(sessions: Session[], start: number, end: number,
       cars: [...carMap].map(([plate, ms]) => ({ plate, ms })).sort((a, b) => b.ms - a.ms),
     }))
     .sort((a, b) => b.totalMs - a.totalMs);
+}
+
+// ── Reporte de una semana o un mes ────────────────────────────────────────────
+
+export type PeriodDayCount = { start: number; entered: number; exited: number };
+
+export type FinishedStay = { plate: string; status: WorkStatus | null; ms: number; exitAt: string };
+
+export type PeriodReport = {
+  /** Coches distintos con alguna llegada en el periodo. */
+  entered: number;
+  /** Coches distintos con alguna salida en el periodo. */
+  exited: number;
+  /** Coches dentro al cerrar el periodo, por color. */
+  insideByStatus: Record<WorkStatus | "none", number>;
+  insideAtEnd: number;
+  /** Llegadas y salidas de cada día (coches distintos por día). */
+  days: PeriodDayCount[];
+  /** Estancias que terminaron (salida) dentro del periodo. */
+  stays: number;
+  avgStayMs: number | null;
+  /** Las estancias terminadas más largas, de más a menos. */
+  longest: FinishedStay[];
+};
+
+/** dayStarts: inicio de cada día del periodo (hora local), en orden; end cierra el último. */
+export function buildPeriodReport(
+  events: ReportEvent[],
+  statuses: Record<string, WorkStatus>,
+  dayStarts: number[],
+  end: number,
+  top = 5,
+): PeriodReport {
+  const start = dayStarts[0] ?? end;
+  const dayIndex = (t: number) => {
+    let i = dayStarts.length - 1;
+    while (i > 0 && dayStarts[i] > t) i--;
+    return i;
+  };
+  const byPlate = new Map<string, ReportEvent[]>();
+  for (const e of events) {
+    if (new Date(e.occurred_at).getTime() >= end) continue;
+    const list = byPlate.get(e.plate);
+    if (list) list.push(e);
+    else byPlate.set(e.plate, [e]);
+  }
+
+  const entered = new Set<string>();
+  const exited = new Set<string>();
+  const dayIn = dayStarts.map(() => new Set<string>());
+  const dayOut = dayStarts.map(() => new Set<string>());
+  const insideByStatus: PeriodReport["insideByStatus"] = { red: 0, yellow: 0, green: 0, blue: 0, none: 0 };
+  const finished: FinishedStay[] = [];
+
+  for (const [plate, list] of byPlate) {
+    const stays = computeStays(list, end);
+    const status = statuses[plate] ?? null;
+    for (const e of list) {
+      const t = new Date(e.occurred_at).getTime();
+      if (t < start) continue;
+      const { tag } = splitTag(e.description);
+      if (tag === ENTRY_TAG) {
+        entered.add(plate);
+        dayIn[dayIndex(t)].add(plate);
+      } else if (tag && EXIT_TAGS.includes(tag)) {
+        exited.add(plate);
+        dayOut[dayIndex(t)].add(plate);
+        const ms = stays.exitDurations.get(e.id);
+        if (ms != null) finished.push({ plate, status, ms, exitAt: e.occurred_at });
+      }
+    }
+    if (stays.openSince) insideByStatus[status ?? "none"]++;
+  }
+
+  finished.sort((a, b) => b.ms - a.ms);
+  return {
+    entered: entered.size,
+    exited: exited.size,
+    insideByStatus,
+    insideAtEnd: Object.values(insideByStatus).reduce((a, b) => a + b, 0),
+    days: dayStarts.map((s, i) => ({ start: s, entered: dayIn[i].size, exited: dayOut[i].size })),
+    stays: finished.length,
+    avgStayMs: finished.length ? finished.reduce((a, s) => a + s.ms, 0) / finished.length : null,
+    longest: finished.slice(0, top),
+  };
 }
